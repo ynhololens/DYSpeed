@@ -1,71 +1,197 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
-    style="@android:style/Theme.Material.NoActionBar"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#7C7676"
-    android:gravity="center"
-    android:orientation="vertical"
+    android:background="#F4F6FA"
+    android:fillViewport="true"
     tools:context=".MainActivity">
 
-
-    <TextView
-        android:layout_width="328dp"
-        android:layout_height="478dp"
-        android:layout_weight="0"
-        android:rotationX="0"
-        android:rotationY="0"
-        android:text="抖音 38.4.0 / LSPosed API 102 已适配；其他版本未实测。项目地址：https://github.com/ynhololens/DYSpeed"
-        android:textAppearance="@android:style/TextAppearance.Material.Large"
-        android:textColor="#2EFF12" />
-
     <LinearLayout
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center"
-        android:orientation="horizontal">
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingTop="28dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="28dp">
+
+        <!-- 标题区 -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="DYSpeed 抖音倍速"
+            android:textColor="#1A237E"
+            android:textSize="24sp"
+            android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="设置播放速度"
-            android:textAppearance="@android:style/TextAppearance.Material.Large"
-            android:textColor="#E91E1E" />
+            android:layout_marginTop="4dp"
+            android:text="基于 LSPosed API 102 · 自动保持播放倍速"
+            android:textColor="#607D8B"
+            android:textSize="13sp" />
 
-        <EditText
-            android:id="@+id/editTextText"
-            style="@android:style/Widget.Material.EditText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:backgroundTint="#FF0000"
-            android:ems="3"
-            android:gravity="center_horizontal"
-            android:inputType="text"
-            android:selectAllOnFocus="true"
-            android:singleLine="true"
-            android:textColor="#ffffff"
-            android:textCursorDrawable="@null" />
-
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:gravity="center"
-        android:orientation="horizontal"
-        android:padding="7sp">
-
-        <Button
-            android:id="@+id/button"
-            style="@android:style/Widget.Material.Light.Button"
+        <!-- 倍速设置卡片 -->
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="@drawable/button_bg"
-            android:text="保存"
-            android:textColor="#FF0000"
-            android:textSize="17sp" />
+            android:layout_height="wrap_content"
+            android:layout_marginTop="22dp"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="倍速设置"
+                android:textColor="#37474F"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="输入倍速后保存，新视频立即生效；在抖音内手动调节则自动跟随。"
+                android:textColor="#78909C"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/editTextText"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/card_bg"
+                    android:gravity="center"
+                    android:inputType="numberDecimal"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:selectAllOnFocus="true"
+                    android:singleLine="true"
+                    android:textColor="#1A237E"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="倍"
+                    android:textColor="#607D8B"
+                    android:textSize="16sp" />
+
+                <Button
+                    android:id="@+id/button"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="14dp"
+                    android:background="@drawable/button_bg"
+                    android:minWidth="96dp"
+                    android:text="保存"
+                    android:textColor="#1A237E"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 兼容信息卡片 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="兼容信息"
+                android:textColor="#37474F"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="已适配抖音版本"
+                android:textColor="#90A4AE"
+                android:textSize="12sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="38.4.0  ·  41.2.0  ·  41.3.0"
+                android:textColor="#2E7D32"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="框架要求：LSPosed 2.1+（libxposed API 102）"
+                android:textColor="#546E7A"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="模块版本：38.4.0-api102"
+                android:textColor="#546E7A"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- 源码卡片 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="开源项目"
+                android:textColor="#37474F"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/textSourceUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:autoLink="web"
+                android:clickable="true"
+                android:focusable="true"
+                android:text="https://github.com/ynhololens/DYSpeed"
+                android:textColor="#1565C0"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="点击上方链接可在浏览器中打开源码仓库"
+                android:textColor="#90A4AE"
+                android:textSize="12sp" />
+        </LinearLayout>
 
     </LinearLayout>
-
-</LinearLayout>
+</ScrollView>

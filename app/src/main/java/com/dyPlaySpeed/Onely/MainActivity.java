@@ -1,12 +1,15 @@
 package com.dyPlaySpeed.Onely;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.TextView;
 import android.widget.Toast;
 
 /**
@@ -22,6 +25,8 @@ public class MainActivity extends Activity {
 
     /** 模块 App 本地缓存，仅用于 UI 回填，不参与 hook 进程的配置读取 */
     private static final String LOCAL_PREFS = "dyspeed_ui_cache";
+    /** 源码仓库地址，点击跳转浏览器 */
+    private static final String SOURCE_URL = "https://github.com/ynhololens/DYSpeed";
 
     private EditText speedEdit;
     private SharedPreferences localPrefs;
@@ -53,6 +58,11 @@ public class MainActivity extends Activity {
 
         button.setOnClickListener(v -> saveSpeed());
 
+        // 源码链接：显式用浏览器打开，避免 autoLink 在部分机型/无默认浏览器时失效
+        TextView sourceUrl = findViewById(R.id.textSourceUrl);
+        sourceUrl.setText(SOURCE_URL);
+        sourceUrl.setOnClickListener(v -> openSourceUrl());
+
         // 支持通过 am start --ef speed N 直接设置，便于自动化验证 / 快捷调用
         if (getIntent() != null && getIntent().hasExtra("speed")) {
             float s = getIntent().getFloatExtra("speed", -1f);
@@ -60,6 +70,18 @@ public class MainActivity extends Activity {
                 speedEdit.setText(String.valueOf(s));
                 saveSpeed();
             }
+        }
+    }
+
+    /** 在浏览器中打开源码仓库，失败时给出提示 */
+    private void openSourceUrl() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE_URL));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法打开浏览器，请手动访问 " + SOURCE_URL,
+                    Toast.LENGTH_LONG).show();
         }
     }
 

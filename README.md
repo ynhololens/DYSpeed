@@ -2,6 +2,8 @@
 
 自动控制抖音播放倍速，支持**跟随模式**——自动捕获抖音的倍速设置并沿用。
 
+> 版本变更与兼容详情见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 环境要求
 
 - **框架**：LSPosed 2.1/2.2+（需实现 libxposed API 102）；旧版 LSPosed / XposedBridge 无法加载本模块

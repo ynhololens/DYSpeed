@@ -41,15 +41,18 @@ public class MainHook extends XposedModule {
     private static final long SPEED_FORCE_INTERVAL_MS = 2000L;
     private static final int MAX_PLAYER_FAILURES = 5;
     private static final String CAPTURED_PREFS = "dy_speed_follow";
+    /** 记录已应用的 UI 设置时间戳，避免每次 getSpeedConfig 都重复覆盖捕获值 */
+    private static final String KEY_UI_TS_APPLIED = "ui_ts_applied";
     /** 升级后清理一次旧版误捕获的 1.0，避免它一直压住模块配置 */
     private static final String CAPTURED_FIX_MARKER = "captured_reset_fix_v1";
+    /** 41.3.0 更换播放器核心后再清一次，避免残留 1.0 压住模块配置 */
+    private static final String CAPTURED_FIX_MARKER_V2 = "captured_reset_fix_v2";
 
     /** 抖音 41.x 新的倍速核心（旧 SimPlayer 已不存在） */
     private static final String CLS_SPEED_PROVIDER =
             "com.ss.android.ugc.aweme.o.oplayer.client.speed.provider.speed.DSpeedPlayProvider";
-    private static final String CLS_SPEED_CONFIG = "LX/0sli";
-    // dex 描述符是 LX/1IJQ;，Java 运行时二进制名是 X.1IJQ
-    private static final String CLS_PLAYER_CORE = "X.1IJQ";
+    // 41.2.0 用 X.1IJQ，41.3.0 换成 X.1U88；都在 DSpeedPlayProvider 里被调用
+    private static final String[] CLS_PLAYER_CORES = {"X.1U88", "X.1IJQ"};
 
     /** 主版本号 >= 41（或 versionCode >= 410000）使用新架构策略 */
     private static final int NEW_ARCH_MAJOR_VERSION = 41;
@@ -620,46 +623,56 @@ public class MainHook extends XposedModule {
         }
     }
 
-    /** 新架构：LX/1IJQ.LJJJJI(F) 是播放器核心真正下发的倍速方法 */
+    /**
+     * 新架构播放器核心真正下发倍速的方法：
+     * 41.2.0 = X.1IJQ.LJJJJI(F)，41.3.0 = X.1U88.LJJJJI(F)
+     */
     private void hookV41PlayerCore(ClassLoader cl) {
         if (v41PlayerHooked) return;
-        try {
-            Class<?> core = cl.loadClass(CLS_PLAYER_CORE);
-            Method method = findMethod(core, "LJJJJI", float.class);
-            if (method == null) {
-                debug("v41 player core method not found");
-                return;
-            }
-
-            addHook(method, chain -> {
-                Object[] newArgs = null;
-                try {
-                    registerPlayer(chain.getThisObject());
-                    List<Object> args = chain.getArgs();
-                    if (!args.isEmpty() && args.get(0) instanceof Number) {
-                        float cur = ((Number) args.get(0)).floatValue();
-                        float target = getSpeedConfig();
-                        if (Math.abs(cur - target) > 0.01f && shouldCapture(cur)) {
-                            saveCapturedSpeed(cur);
-                            target = cur;
-                        }
-                        if (Math.abs(cur - target) > 0.01f && !isManual()) {
-                            newArgs = args.toArray();
-                            newArgs[0] = target;
-                            debug("v41 core " + cur + "->" + target);
-                        }
-                    }
-                } catch (Throwable t) {
-                    debug("v41 core err: " + t);
+        int hooked = 0;
+        for (String clsName : CLS_PLAYER_CORES) {
+            try {
+                Class<?> core = cl.loadClass(clsName);
+                Method method = findMethod(core, "LJJJJI", float.class);
+                if (method == null) {
+                    debug("v41 player core method not found: " + clsName);
+                    continue;
                 }
-                return newArgs != null ? chain.proceed(newArgs) : chain.proceed();
-            });
+
+                addHook(method, chain -> {
+                    Object[] newArgs = null;
+                    try {
+                        registerPlayer(chain.getThisObject());
+                        List<Object> args = chain.getArgs();
+                        if (!args.isEmpty() && args.get(0) instanceof Number) {
+                            float cur = ((Number) args.get(0)).floatValue();
+                            float target = getSpeedConfig();
+                            if (Math.abs(cur - target) > 0.01f && shouldCapture(cur)) {
+                                saveCapturedSpeed(cur);
+                                target = cur;
+                            }
+                            if (Math.abs(cur - target) > 0.01f && !isManual()) {
+                                newArgs = args.toArray();
+                                newArgs[0] = target;
+                                debug("v41 core " + cur + "->" + target);
+                            }
+                        }
+                    } catch (Throwable t) {
+                        debug("v41 core err: " + t);
+                    }
+                    return newArgs != null ? chain.proceed(newArgs) : chain.proceed();
+                });
+                hooked++;
+                logi("抖音41 播放器核心已挂载: " + clsName);
+                debug("v41 core hooked " + clsName);
+            } catch (Throwable t) {
+                debug("v41 core hook fail " + clsName + ": " + t);
+            }
+        }
+        if (hooked > 0) {
             v41PlayerHooked = true;
-            logi("抖音41 播放器核心已挂载");
-            debug("v41 core hooked");
-        } catch (Throwable t) {
-            loge("抖音41 播放器核心挂载失败: " + t);
-            debug("v41 core hook fail: " + t);
+            // 核心类换代后清一次残留的 1.0，避免它压住模块配置
+            clearCapturedSpeed(CAPTURED_FIX_MARKER_V2);
         }
     }
 
@@ -788,17 +801,22 @@ public class MainHook extends XposedModule {
 
     /** 升级后只清一次：旧版本把抖音内部 1.0 重置误记成了跟随倍速 */
     private void clearStaleCapturedOnce() {
+        clearCapturedSpeed(CAPTURED_FIX_MARKER);
+    }
+
+    /** 按 marker 清理一次误捕获的倍速，避免它一直压住模块配置 */
+    private void clearCapturedSpeed(String marker) {
         readingConfig.set(Boolean.TRUE);
         try {
             Application app = currentApplication();
             if (app == null) return;
             SharedPreferences sp = app.getSharedPreferences(CAPTURED_PREFS, Context.MODE_PRIVATE);
-            if (!sp.getBoolean(CAPTURED_FIX_MARKER, false)) {
+            if (!sp.getBoolean(marker, false)) {
                 sp.edit()
                         .remove(PrefsConstants.KEY_SPEED)
-                        .putBoolean(CAPTURED_FIX_MARKER, true)
+                        .putBoolean(marker, true)
                         .commit();
-                logi("已清理旧版残留的误捕获倍速");
+                logi("已清理残留的误捕获倍速: " + marker);
             }
         } catch (Throwable t) {
             loge("清理残留倍速失败: " + t);
@@ -814,11 +832,22 @@ public class MainHook extends XposedModule {
         }
         readingConfig.set(Boolean.TRUE);
         try {
-            // 抖音自身设置的倍速拥有最高优先级
+            // 1) 用户在模块 UI 主动设置过（固定倍速模式）：优先级最高。
+            //    检测到新的 UI 时间戳时清掉抖音进程残留的捕获值，防止旧值一直压住 UI 配置。
+            applyUiSpeedIfNewer();
+            try {
+                if (modulePrefs != null
+                        && modulePrefs.getBoolean(PrefsConstants.KEY_SPEED_FROM_UI, false)) {
+                    return modulePrefs.getFloat(PrefsConstants.KEY_SPEED,
+                            PrefsConstants.DEFAULT_SPEED);
+                }
+            } catch (Throwable t) { /* 静默 */ }
+
+            // 2) 抖音内手动设置的倍速（跟随模式）
             float captured = getCapturedSpeed();
             if (captured > 0f) return captured;
 
-            // 回退：模块 App 通过 RemotePreferences 写入的配置
+            // 3) 回退：模块 App 通过 RemotePreferences 写入的旧配置（无来源标记）
             try {
                 if (modulePrefs != null) {
                     return modulePrefs.getFloat(PrefsConstants.KEY_SPEED,
@@ -828,6 +857,34 @@ public class MainHook extends XposedModule {
             return PrefsConstants.DEFAULT_SPEED;
         } finally {
             readingConfig.remove();
+        }
+    }
+
+    /**
+     * 模块 UI 保存倍速时会写入毫秒时间戳。这里把它与已应用的时间戳比较，
+     * 只在出现"新的 UI 设置"时清掉抖音进程里的旧捕获值，并记住该时间戳。
+     * 这样：UI 主动设置能立即生效；之后抖音内手动调倍速仍能重新捕获（跟随模式）。
+     * 全程在 readingConfig 保护下调用，避免触发策略5的 getFloat 递归。
+     */
+    private void applyUiSpeedIfNewer() {
+        if (modulePrefs == null) return;
+        try {
+            long uiTs = modulePrefs.getLong(PrefsConstants.KEY_SPEED_UI_TS, 0L);
+            if (uiTs <= 0L) return;
+            boolean fromUi = modulePrefs.getBoolean(PrefsConstants.KEY_SPEED_FROM_UI, false);
+            if (!fromUi) return;
+            Application app = currentApplication();
+            if (app == null) return;
+            SharedPreferences sp = app.getSharedPreferences(CAPTURED_PREFS, Context.MODE_PRIVATE);
+            if (sp.getLong(KEY_UI_TS_APPLIED, 0L) >= uiTs) return;
+            // 新的 UI 设置：清除旧捕获值，并记录已应用时间戳（每个新时间戳只清一次）
+            sp.edit()
+                    .remove(PrefsConstants.KEY_SPEED)
+                    .putLong(KEY_UI_TS_APPLIED, uiTs)
+                    .commit();
+            logi("应用模块 UI 设置，已清除旧捕获倍速 (ts=" + uiTs + ")");
+        } catch (Throwable t) {
+            loge("应用 UI 设置失败: " + t);
         }
     }
 

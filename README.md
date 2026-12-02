@@ -15,10 +15,13 @@
 ## 功能
 
 - **强制倍速**：按模块配置覆盖抖音播放倍速
-- **跟随模式（默认）**：自动捕获抖音当前设置的倍速，后续视频沿用相同倍速
+- **模块 UI 主动设置（固定倍速模式）**：在模块 UI 保存倍速后立即生效
+  - 保存时写入时间戳并标记来源为 UI，hook 进程检测到新时间戳会清掉抖音进程残留的旧捕获值
+  - 因此 UI 设置不会再被旧的捕获倍速压住
+- **跟随模式**：未通过 UI 主动设置时，自动捕获抖音当前设置的倍速并沿用
   - 抖音设置 2.0x → 模块自动跟随 2.0x
   - 抖音设置 1.0x（正常）→ 模块放手，不干预
-  - 抖音权限最高，模块 UI 配置仅作为无捕获值时的回退
+  - 在抖音内手动调倍速仍会实时捕获，即 UI 设置之后也随时可切回跟随
 - **多策略 Hook**：按抖音版本自动选择旧版 SimPlayer 路径或 41.x 新倍速路径；MediaPlayer、Activity 反射、配置拦截为通用策略
 - **强制循环**：每 2 秒检查并保持倍速，常驻运行（进程结束才停止）
 - **手动操作检测**：用户在抖音 UI 手动调倍速时，不拦截，直接捕获沿用
@@ -31,7 +34,7 @@
 | 抖音版本 | 使用策略 |
 |---|---|
 | 38.x（实测 38.4.0，versionCode 380401） | legacy：SimPlayer + 通用类扫描 |
-| 41.x 及以上（实测 41.2.0，versionCode 410201） | v41：`DSpeedPlayProvider.LLIIJI` + `X.1IJQ.LJJJJI` |
+| 41.x 及以上（实测 41.2.0 / 410201、41.3.0 / 410301） | v41：`DSpeedPlayProvider.LLIIJI` + 播放器核心 `LJJJJI`（41.2 为 `X.1IJQ`，41.3 为 `X.1U88`，按存在性自动选择） |
 | 版本信息读取失败 | 两套策略都尝试挂载，靠类加载失败静默跳过 |
 
 切换版本后只需重启抖音即可，不需要重装本模块。
@@ -39,23 +42,29 @@
 ## 如何使用
 
 1. 在 LSPosed 中激活模块，勾选抖音（com.ss.android.ugc.aweme）
-2. 打开模块 UI 设置初始倍速（可选，默认 1.5x）
-3. 打开抖音，在播放器中调到你想要的倍速
-4. 模块自动捕获该倍速，后续视频皆以此倍速播放
-5. 如需更换倍速，在抖音中重新调整即可
+2. 打开模块 UI 输入倍速并点“保存”（固定倍速模式，立即生效）
+3. 打开抖音，倍速即按模块设置播放；也可在抖音内手动调整，模块会实时捕获跟随
+4. 如需更换固定倍速，回到模块 UI 重新保存即可
 
-模块 UI 通过 libxposed service 的 **RemotePreferences** 读写配置；若提示“Xposed 服务未连接”，
-请确认 LSPosed 已启用本模块，并至少打开过一次模块 App。
+模块 UI 通过 libxposed service 的 **RemotePreferences** 读写配置。binder 为异步注入，
+UI 已做本地缓存回填 + 连接后自动同步，打开时输入框不会因连接时序而空白或丢失设置。
+
+也可通过命令行快捷设置倍速（无需手动输入）：
+
+```bash
+adb shell am start -n com.dyPlaySpeed.Onely/.MainActivity --ef speed 3.0
+```
 
 ## 下载与构建
 
 仓库 `release/` 目录中已提供 API 102 构建产物：
 
-- `DYSpeed-API102-20261124.apk`：当前版本模块（debug 签名，可直接安装）
-- `DYSpeed-API102-20261124.apk.sha256`：SHA-256 校验文件
+- `DYSpeed-API102-20261202.apk`：当前版本模块（debug 签名，可直接安装），修复模块 UI 配置不生效、兼容抖音 41.3.0
+- `DYSpeed-API102-20261202.apk.sha256`：SHA-256 校验文件
+- `DYSpeed-API102-20261124.apk`：上一版（仅兼容至 41.2.0，UI 设置不生效）
 - `DYSpeed-v38.4.0.apk`：**旧版 legacy 构建**，不能当作 API 102 版本使用
 
-该产物已实测兼容抖音 38.4.0 与 41.2.0，按版本自动切换 Hook 策略。自行构建：
+当前产物已实测兼容抖音 38.4.0、41.2.0 与 41.3.0，按版本自动切换 Hook 策略。自行构建：
 
 ```bash
 ./gradlew assembleDebug
@@ -88,8 +97,10 @@ Release 签名需要环境变量 `SIGNING_KEY_ALIAS` / `SIGNING_STORE_PASSWORD` 
   → 强制循环保持此倍速
 ```
 
-> API 102 下 hook 进程中的 RemotePreferences 是只读的，因此不再把捕获值回写到模块 App 的
-> `speed.xml`；模块 UI 显示的是用户配置值，而不是运行时捕获值。
+> API 102 下 hook 进程中的 RemotePreferences 是只读的，因此不把捕获值回写到模块 App。
+> 模块 UI 保存倍速时写入 `speed_ui_ts` 时间戳与 `speed_from_ui` 标记；hook 进程检测到新时间戳
+> 会清掉抖音进程里残留的旧捕获值（如切视频重置的 1.0），保证 UI 设置优先生效。
+> 之后在抖音内手动调倍速仍会重新捕获，随时切回跟随模式。
 
 ### Hook 模型（libxposed API 102）
 
@@ -111,7 +122,7 @@ hook(method)
 | SimPlayer | 38.x（legacy） | `SimPlayer` | 显式 hook `setSpeed` / `setPlaySpeed` / `setPlaybackSpeed` / `setSpeedInMultiplier`，并在其余方法调用后补设倍速 |
 | 通用扫描 | 38.x（legacy） | AbsPlayer, Player, IMediaPlayer, HorizonPlayerController 等 | 逐类逐方法注册显式 hook |
 | 倍速配置入口 | 41.x+ | `DSpeedPlayProvider.LLIIJI` | 改写配置对象 `LIZIZ` 字段 |
-| 播放器核心 | 41.x+ | `X.1IJQ.LJJJJI(F)` | 改写下发给播放器的倍速参数 |
+| 播放器核心 | 41.x+ | `X.1U88.LJJJJI(F)`（41.3）或 `X.1IJQ.LJJJJI(F)`（41.2） | 改写下发给播放器的倍速参数 |
 | MediaPlayer | 通用 | `android.media.MediaPlayer` | 拦截 `setPlaybackParams` 并修改 `PlaybackParams` |
 | Activity 反射 | 通用 | `Activity.onResume` | 反射扫描 Player/Session 字段 |
 | 配置拦截 | 通用 | `SharedPreferencesImpl.getFloat` | 改写返回值 |

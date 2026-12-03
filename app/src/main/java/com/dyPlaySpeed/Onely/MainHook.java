@@ -923,16 +923,26 @@ public class MainHook extends XposedModule {
         return application;
     }
 
+    /**
+     * 判断当前倍速变化是否来自用户在倍速菜单里的主动选择。
+     *
+     * 关键：不能把 onTouchEvent / dispatchTouchEvent 算作手动操作。
+     * 抖音滑动切视频时这两个回调在调用栈里，若算作手动，视频切换重置的 1.0
+     * 会被 shouldCapture() 当成"用户手动设了 1 倍速"而捕获，导致后续视频全变 1 倍速。
+     * 倍速菜单的选项点击走 onClick/performClick，保留这些即可正确区分。
+     */
     private static boolean isManual() {
         StackTraceElement[] stack = Thread.currentThread().getStackTrace();
         for (int i = 3; i < Math.min(25, stack.length); i++) {
             String mn = stack[i].getMethodName().toLowerCase();
             String cn = stack[i].getClassName().toLowerCase();
-            if (mn.equals("onclick") || mn.equals("performclick") || mn.equals("ontouchevent")
-                    || mn.equals("onitemclick") || mn.equals("dispatchtouchevent")
-                    || mn.equals("oncheckedchanged") || mn.contains("onclick"))
+            if (mn.equals("onclick") || mn.equals("performclick")
+                    || mn.equals("onitemclick") || mn.equals("oncheckedchanged")
+                    || mn.contains("onclick"))
                 return true;
-            if (cn.contains("speed") && (mn.contains("click") || mn.contains("touch")))
+            // 倍速设置界面的点击回调（类名含 speed/rate/倍速）
+            if ((cn.contains("speed") || cn.contains("rate") || cn.contains("倍速"))
+                    && mn.contains("click"))
                 return true;
         }
         return false;

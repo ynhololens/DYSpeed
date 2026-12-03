@@ -33,7 +33,7 @@
             android:textColor="#607D8B"
             android:textSize="13sp" />
 
-        <!-- 倍速设置卡片 -->
+        <!-- 使用说明卡片 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -45,7 +45,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="倍速设置"
+                android:text="使用说明"
                 android:textColor="#37474F"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -53,54 +53,11 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="输入倍速后保存，新视频立即生效；在抖音内手动调节则自动跟随。"
-                android:textColor="#78909C"
-                android:textSize="12sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <EditText
-                    android:id="@+id/editTextText"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/card_bg"
-                    android:gravity="center"
-                    android:inputType="numberDecimal"
-                    android:paddingStart="8dp"
-                    android:paddingEnd="8dp"
-                    android:selectAllOnFocus="true"
-                    android:singleLine="true"
-                    android:textColor="#1A237E"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:text="倍"
-                    android:textColor="#607D8B"
-                    android:textSize="16sp" />
-
-                <Button
-                    android:id="@+id/button"
-                    android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="14dp"
-                    android:background="@drawable/button_bg"
-                    android:minWidth="96dp"
-                    android:text="保存"
-                    android:textColor="#1A237E"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                android:layout_marginTop="8dp"
+                android:lineSpacingExtra="4dp"
+                android:text="无需在这里输入倍速。直接在抖音播放页长按 → 倍速，选一个速度：\n\n· 插件自动记住该倍速，后续视频都按它播放\n· 之后在抖音里改成其他速度，插件同样自动跟随\n· 切换视频不会重置倍速，始终保持你设置的速度"
+                android:textColor="#546E7A"
+                android:textSize="13sp" />
         </LinearLayout>
 
         <!-- 兼容信息卡片 -->

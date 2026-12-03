@@ -6,8 +6,10 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.MediaPlayer;
 import android.media.PlaybackParams;
+import android.view.View;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.lang.reflect.Field;
@@ -38,11 +40,20 @@ public class MainHook extends XposedModule {
     private static final long RETRY_DELAY_MS = 3000L;
     /** 等待 Application 可用后再按版本挂载专属 Hook */
     private static final long VERSION_DETECT_DELAY_MS = 500L;
-    private static final long SPEED_FORCE_INTERVAL_MS = 2000L;
+    // 抖音切视频时新播放器的 1.0 不经过任何被 hook 的 setSpeed 入口，
+    // 只能靠强制循环轮询套用插件倍速。间隔压到 500ms，把“先 1 倍后 2 倍”的窗口缩到肉眼不可见。
+    private static final long SPEED_FORCE_INTERVAL_MS = 500L;
     private static final int MAX_PLAYER_FAILURES = 5;
     private static final String CAPTURED_PREFS = "dy_speed_follow";
-    /** 记录已应用的 UI 设置时间戳，避免每次 getSpeedConfig 都重复覆盖捕获值 */
-    private static final String KEY_UI_TS_APPLIED = "ui_ts_applied";
+    /**
+     * 播放器“年龄”门槛：登记超过该时长的播放器速度变成 1.0，
+     * 视为用户手动恢复常速并捕获；新播放器的 1.0 视为切视频重置，不捕获。
+     */
+    private static final long PLAYER_AGE_MIN_MS = 2000L;
+    /** 屏幕点击后的时间窗口：窗口内播放器变成 1.0 视为用户手动设置（点击倍速选项） */
+    private static final long CLICK_WINDOW_MS = 1000L;
+    /** 最近一次 View 点击（performClick）的时间戳；滑动切视频不触发点击，不会污染 */
+    private static volatile long lastManualClickAt = 0L;
     /** 升级后清理一次旧版误捕获的 1.0，避免它一直压住模块配置 */
     private static final String CAPTURED_FIX_MARKER = "captured_reset_fix_v1";
     /** 41.3.0 更换播放器核心后再清一次，避免残留 1.0 压住模块配置 */
@@ -65,6 +76,9 @@ public class MainHook extends XposedModule {
 
     private static final AtomicInteger HOOK_SEQ = new AtomicInteger(0);
     private static final ArrayList<Object> discoveredPlayers = new ArrayList<>();
+
+    /** 每个播放器对象首次被发现的时间戳，用于区分“切视频重置的 1.0”和“用户手动改的 1.0” */
+    private static final IdentityHashMap<Object, Long> playerFirstSeen = new IdentityHashMap<>();
     /** 连续调用失败次数，避免切视频后一次失败就把播放器永久丢弃 */
     private static final IdentityHashMap<Object, Integer> playerFailures = new IdentityHashMap<>();
 
@@ -125,6 +139,8 @@ public class MainHook extends XposedModule {
             safeHook(this::hookMediaPlayer);
             safeHook(() -> hookActivity(cl));
             safeHook(this::hookPrefsRead);
+            // 监听屏幕点击：用于识别“用户手动改倍速”动作（选 1.0 时与切视频重置区分）
+            safeHook(this::hookViewClick);
             // 版本专属 Hook 放到短延迟线程里，等 Application 可用来准确识别版本
             scheduleRetryAndForce(cl, pkg);
         } catch (Throwable t) {
@@ -220,9 +236,14 @@ public class MainHook extends XposedModule {
                 if (discoveredPlayers.size() >= 32) {
                     Object oldest = discoveredPlayers.remove(0);
                     playerFailures.remove(oldest);
+                    playerFirstSeen.remove(oldest);
                 }
                 discoveredPlayers.add(player);
                 playerFailures.remove(player);
+                long now = SystemClock.elapsedRealtime();
+                playerFirstSeen.put(player, now);
+                // 新对象首次登记 = 可能刚切视频；capture 判定 1.0 时用它排除切视频重置
+                lastPlayerRegisteredAt = now;
             }
         }
     }
@@ -295,20 +316,32 @@ public class MainHook extends XposedModule {
                 addHook(m, chain -> {
                     Object[] newArgs = null;
                     try {
+                        // 前置登记：新 SimPlayer 首次出现即视为切视频信号
+                        registerPlayer(chain.getThisObject());
                         List<Object> args = chain.getArgs();
                         if (!args.isEmpty() && args.get(0) instanceof Number) {
                             float cur = ((Number) args.get(0)).floatValue();
                             float target = getSpeedConfig();
-                            // 捕获：抖音设置的倍速拥有最高优先级（但忽略切视频时的非手动 1.0 重置）
+                            // 捕获：抖音里改的倍速记进插件；切视频重置的 1.0 忽略（见 shouldCapture）
+                            // 捕获后 target=cur，下一步 cur==target 不会改写，抖音的新倍速直接生效
                             if (Math.abs(cur - target) > 0.01f && shouldCapture(cur)) {
                                 saveCapturedSpeed(cur);
                                 target = cur;
                             }
-                            if (Math.abs(cur - target) > 0.01f && !isManual()) {
-                                // getArgs() 返回的 List 不可变，必须用 proceed(Object[]) 传新参数
-                                newArgs = args.toArray();
-                                newArgs[0] = target;
-                                logi("拦截 " + cur + "->" + target + "x");
+                            if (Math.abs(cur - target) > 0.01f) {
+                                if (Math.abs(cur - 1.0f) < 0.01f
+                                        && SystemClock.elapsedRealtime() - lastPlayerRegisteredAt >= 3000L) {
+                                    // 播放中途出现的 1.0（无新播放器）= 用户手动恢复常速：
+                                    // 放行写入播放器，交由 force loop capture 记住
+                                    noteOnePass();
+                                    debug("放行1.0 等待年龄判定");
+                                } else {
+                                    // 切视频重置（新播放器 3 秒内登记过）或其他值：直接改写，无缝
+                                    // getArgs() 返回的 List 不可变，必须用 proceed(Object[]) 传新参数
+                                    newArgs = args.toArray();
+                                    newArgs[0] = target;
+                                    logi("拦截 " + cur + "->" + target + "x");
+                                }
                             }
                         }
                     } catch (Throwable t) {
@@ -319,7 +352,9 @@ public class MainHook extends XposedModule {
                     registerPlayer(chain.getThisObject());
                     try {
                         float target = getSpeedConfig();
-                        if (Math.abs(target - 1.0f) > 0.01f) {
+                        // 刚放行 1.0 时跳过强制扫描，给 capture 的年龄判定留窗口，
+                        // 否则会立刻把播放器拉回旧倍速，1.0 永远读不到
+                        if (Math.abs(target - 1.0f) > 0.01f && !onePassRecently()) {
                             scanInternal(chain.getThisObject(), target);
                         }
                     } catch (Throwable t) { /* 静默 */ }
@@ -340,7 +375,8 @@ public class MainHook extends XposedModule {
                     Object result = chain.proceed();
                     try {
                         float target = getSpeedConfig();
-                        if (Math.abs(target - 1.0f) > 0.01f) {
+                        // 刚放行 1.0 时跳过，理由同上：不能立刻把播放器拉回旧倍速
+                        if (Math.abs(target - 1.0f) > 0.01f && !onePassRecently()) {
                             callMethodQuiet(chain.getThisObject(), "setSpeed", target);
                         }
                     } catch (Throwable t) { /* 静默 */ }
@@ -431,6 +467,7 @@ public class MainHook extends XposedModule {
                     addHook(m, chain -> {
                         Object[] newArgs = null;
                         try {
+                            registerPlayer(chain.getThisObject());
                             List<Object> args = chain.getArgs();
                             if (!args.isEmpty() && args.get(0) instanceof Number) {
                                 float cur = ((Number) args.get(0)).floatValue();
@@ -439,10 +476,17 @@ public class MainHook extends XposedModule {
                                     saveCapturedSpeed(cur);
                                     target = cur;
                                 }
-                                if (Math.abs(cur - target) > 0.01f && !isManual()) {
-                                    newArgs = args.toArray();
-                                    newArgs[0] = target;
-                                    logi("策略2 拦截 " + cur + "->" + target + "x");
+                                if (Math.abs(cur - target) > 0.01f) {
+                                    if (Math.abs(cur - 1.0f) < 0.01f
+                                            && SystemClock.elapsedRealtime() - lastPlayerRegisteredAt >= 3000L) {
+                                        // 播放中途的 1.0 = 用户手动恢复常速：放行，交由 capture 记住
+                                        noteOnePass();
+                                        debug("策略2 放行1.0 等待年龄判定");
+                                    } else {
+                                        newArgs = args.toArray();
+                                        newArgs[0] = target;
+                                        logi("策略2 拦截 " + cur + "->" + target + "x");
+                                    }
                                 }
                             }
                         } catch (Throwable t) { /* 静默 */ }
@@ -478,11 +522,17 @@ public class MainHook extends XposedModule {
                         saveCapturedSpeed(cur);
                         target = cur;
                     }
+                    // 1.0：切视频重置（新播放器 3 秒内登记过）改写为 target；播放中途的放行
                     if (Math.abs(cur - 1.0f) < 0.01f
-                            && Math.abs(target - 1.0f) > 0.01f && !isManual()) {
-                        params.setSpeed(target);
-                        newArgs = args.toArray();
-                        newArgs[0] = params;
+                            && Math.abs(target - 1.0f) > 0.01f) {
+                        if (SystemClock.elapsedRealtime() - lastPlayerRegisteredAt < 3000L) {
+                            params.setSpeed(target);
+                            newArgs = args.toArray();
+                            newArgs[0] = params;
+                        } else {
+                            noteOnePass();
+                            debug("策略3 放行1.0 等待年龄判定");
+                        }
                     }
                 } catch (Throwable t) { /* 静默 */ }
                 Object result = newArgs != null ? chain.proceed(newArgs) : chain.proceed();
@@ -522,6 +572,78 @@ public class MainHook extends XposedModule {
             logi("策略4 Activity 反射 已挂载");
         } catch (Throwable t) {
             loge("策略4 挂载失败: " + t);
+        }
+    }
+
+    /**
+     * 强制套用之前，先读当前 Activity 里播放器的实际倍速。
+     * 用户在抖音倍速菜单改的值（如 3.0）不走我们 hook 的方法，
+     * 但会真实反映在播放器上——这里读出来并捕获，避免被随后的强制套用覆盖回旧值。
+     * 必须在 scanActivity（会写入 target）之前调用，否则读到的就是旧值。
+     */
+    private void captureUserSpeedFromActivity(Object activity) {
+        float target = getSpeedConfig();
+        long now = SystemClock.elapsedRealtime();
+        Class<?> clz = activity.getClass();
+        int depth = 0;
+        while (clz != null && clz != Object.class && depth < 8) {
+            for (Field f : clz.getDeclaredFields()) {
+                try {
+                    f.setAccessible(true);
+                    Object v = f.get(activity);
+                    if (v == null) continue;
+                    String vcn = v.getClass().getName();
+                    if (!vcn.contains("Player") && !vcn.contains("Session")) continue;
+                    float cur = readSpeedQuiet(v);
+                    if (cur <= 0f || Math.abs(cur - target) <= 0.01f) continue;
+                    if (Math.abs(cur - 1.0f) < 0.01f) {
+                        // 1.0 有两种来源，值上完全相同，靠信号组合区分：
+                        //  1) 点击窗口：用户刚点击屏幕（倍速面板选项）后 1 秒内出现 1.0 → 手动设置
+                        //  2) 放行链路：hook 刚把 1.0 放行写入播放器（lastOnePassAt 近），
+                        //     且最近 3 秒没有新播放器登记（排除切视频重置），
+                        //     且播放器已在播一段时间（年龄 ≥2 秒或从未登记过的新发现）
+                        //     → 播放中途手动恢复常速
+                        //  都不满足（新播放器 + 无点击）= 切视频重置 → 不捕获
+                        boolean clickWindow = now - lastManualClickAt < CLICK_WINDOW_MS;
+                        Long seenAt;
+                        synchronized (discoveredPlayers) {
+                            seenAt = playerFirstSeen.get(v);
+                        }
+                        boolean oldPlayer = (seenAt == null)
+                                || (now - seenAt >= PLAYER_AGE_MIN_MS);
+                        boolean manualViaPass = onePassRecently()
+                                && now - lastPlayerRegisteredAt >= 3000L
+                                && oldPlayer;
+                        if (!clickWindow && !manualViaPass) continue;
+                    }
+                    // 非 1.0 的新值（0.75/2.0/3.0 等）：切视频重置只会是 1.0，不会混淆，直接捕获
+                    saveCapturedSpeed(cur);
+                    debug("捕获用户倍速(播放器) " + target + "->" + cur
+                            + (now - lastManualClickAt < CLICK_WINDOW_MS ? " (点击后)" : ""));
+                    logi("捕获用户在抖音设置的倍速: " + cur + "x");
+                    return; // 捕获一个即可，避免历史播放器残留值干扰
+                } catch (Throwable t) { /* 跳过 */ }
+            }
+            clz = clz.getSuperclass();
+            depth++;
+        }
+    }
+
+    /**
+     * 监听屏幕点击（android.view.View.performClick，framework 类不被混淆）。
+     * 用户在倍速面板点选项时必然经过这里；滑动切视频不产生点击，不会误标记。
+     * 点击时间戳供 force loop 判定“1.0 是手动设置还是切视频重置”。
+     */
+    private void hookViewClick() {
+        try {
+            java.lang.reflect.Method m = View.class.getDeclaredMethod("performClick");
+            addHook(m, chain -> {
+                lastManualClickAt = SystemClock.elapsedRealtime();
+                return chain.proceed();
+            });
+            logi("屏幕点击监听 已挂载（用于识别手动倍速设置）");
+        } catch (Throwable t) {
+            loge("屏幕点击监听挂载失败: " + t);
         }
     }
 
@@ -603,9 +725,16 @@ public class MainHook extends XposedModule {
                                 saveCapturedSpeed(cur);
                                 target = cur;
                             }
-                            if (Math.abs(cur - target) > 0.01f && !isManual()) {
-                                field.setFloat(cfg, target);
-                                debug("v41 provider " + cur + "->" + target);
+                            if (Math.abs(cur - target) > 0.01f) {
+                                if (Math.abs(cur - 1.0f) < 0.01f
+                                        && SystemClock.elapsedRealtime() - lastPlayerRegisteredAt >= 3000L) {
+                                    // 播放中途的 1.0 = 用户手动恢复常速：放行，交由 capture 记住
+                                    noteOnePass();
+                                    debug("v41 provider 放行1.0");
+                                } else {
+                                    field.setFloat(cfg, target);
+                                    debug("v41 provider " + cur + "->" + target);
+                                }
                             }
                         }
                     }
@@ -651,10 +780,18 @@ public class MainHook extends XposedModule {
                                 saveCapturedSpeed(cur);
                                 target = cur;
                             }
-                            if (Math.abs(cur - target) > 0.01f && !isManual()) {
-                                newArgs = args.toArray();
-                                newArgs[0] = target;
-                                debug("v41 core " + cur + "->" + target);
+                            if (Math.abs(cur - target) > 0.01f) {
+                                if (Math.abs(cur - 1.0f) < 0.01f
+                                        && SystemClock.elapsedRealtime() - lastPlayerRegisteredAt >= 3000L) {
+                                    // 播放中途的 1.0 = 用户手动恢复常速：放行，交由 capture 记住
+                                    // （registerPlayer 已在前置执行，切视频的新 core 会走改写分支）
+                                    noteOnePass();
+                                    debug("v41 core 放行1.0");
+                                } else {
+                                    newArgs = args.toArray();
+                                    newArgs[0] = target;
+                                    debug("v41 core " + cur + "->" + target);
+                                }
                             }
                         }
                     } catch (Throwable t) {
@@ -737,7 +874,11 @@ public class MainHook extends XposedModule {
                 try {
                     // 每个视频都可能换播放器：每轮把当前 Activity 里的播放器重新扫一遍
                     Activity activity = currentActivity();
-                    if (activity != null) scanActivity(activity);
+                    if (activity != null) {
+                        // 先读后写：先捕获用户在抖音里改的倍速，再强制套用，否则会被旧值覆盖
+                        captureUserSpeedFromActivity(activity);
+                        scanActivity(activity);
+                    }
 
                     float target = getSpeedConfig();
                     if (!debugForceLogged) {
@@ -791,12 +932,30 @@ public class MainHook extends XposedModule {
     // ==================== 配置 ====================
 
     /**
-     * 抖音切换视频/重建播放器时会把速度重置为 1.0，这不是用户手动设置，
-     * 不能当成“跟随倍速”记下来，否则一个视频之后就永久变成 1 倍速。
+     * 判定一个倍速值是否来自用户手动设置、需要记入插件。
+     * - 非 1.0（0.75/2.0/3.0 等）：切视频重置只会是 1.0，不会混淆，直接捕获。
+     * - 1.0：点击窗口内（用户刚点了屏幕，倍速面板选项）视为手动，捕获；
+     *   窗口外先不捕获，由改写点“放行”写入播放器后，再由 force loop
+     *   按播放器年龄判定（老播放器突然变 1.0 = 手动恢复常速）。
      */
     private static boolean shouldCapture(float speed) {
-        if (Math.abs(speed - 1.0f) < 0.01f && !isManual()) return false;
+        if (Math.abs(speed - 1.0f) < 0.01f) {
+            return SystemClock.elapsedRealtime() - lastManualClickAt < CLICK_WINDOW_MS;
+        }
         return true;
+    }
+
+    /** 最近一次放行 1.0 的时间戳：放行后 3 秒内禁止强制套用，给 capture 留出读取窗口 */
+    private static volatile long lastOnePassAt = 0L;
+    /** 最近一次新播放器对象首次登记的时间戳：切视频必伴随新播放器，用于区分切视频重置与手动设 1.0 */
+    private static volatile long lastPlayerRegisteredAt = 0L;
+
+    private static void noteOnePass() {
+        lastOnePassAt = SystemClock.elapsedRealtime();
+    }
+
+    private static boolean onePassRecently() {
+        return SystemClock.elapsedRealtime() - lastOnePassAt < 3000L;
     }
 
     /** 升级后只清一次：旧版本把抖音内部 1.0 重置误记成了跟随倍速 */
@@ -832,53 +991,15 @@ public class MainHook extends XposedModule {
         }
         readingConfig.set(Boolean.TRUE);
         try {
-            // 模块 UI 主动设置了新倍速时，清掉抖音里旧的捕获值，让这次 UI 设置生效一次。
-            // 之后用户在抖音里手动调速会重新捕获，并持续跟随（见下方第 1 步）。
-            applyUiSpeedIfNewer();
-
-            // 1) 抖音内手动设置的倍速（跟随模式）——最高优先级，且持续沿用：
-            //    下一个视频不改就继续用这个值；用户改了就捕获新值，影响再下一个视频。
+            // 1) 插件记录的倍速——唯一来源是用户在抖音里手动设置后被捕获存入的值。
+            //    下一个视频不改就继续用这个值；用户改了就捕获新值覆盖，影响再下一个视频。
             float captured = getCapturedSpeed();
             if (captured > 0f) return captured;
 
-            // 2) 回退：模块 UI 配置的默认值（无捕获时才用）
-            try {
-                if (modulePrefs != null) {
-                    return modulePrefs.getFloat(PrefsConstants.KEY_SPEED,
-                            PrefsConstants.DEFAULT_SPEED);
-                }
-            } catch (Throwable t) { /* 静默 */ }
+            // 2) 无记录时的默认值（首次使用，等用户在抖音里第一次设置）
             return PrefsConstants.DEFAULT_SPEED;
         } finally {
             readingConfig.remove();
-        }
-    }
-
-    /**
-     * 模块 UI 保存倍速时会写入毫秒时间戳。这里把它与已应用的时间戳比较，
-     * 只在出现"新的 UI 设置"时清掉抖音进程里的旧捕获值，并记住该时间戳。
-     * 这样 UI 主动设置能生效一次；之后抖音内手动调倍速会重新捕获并持续跟随。
-     * 全程在 readingConfig 保护下调用，避免触发策略5的 getFloat 递归。
-     */
-    private void applyUiSpeedIfNewer() {
-        if (modulePrefs == null) return;
-        try {
-            long uiTs = modulePrefs.getLong(PrefsConstants.KEY_SPEED_UI_TS, 0L);
-            if (uiTs <= 0L) return;
-            boolean fromUi = modulePrefs.getBoolean(PrefsConstants.KEY_SPEED_FROM_UI, false);
-            if (!fromUi) return;
-            Application app = currentApplication();
-            if (app == null) return;
-            SharedPreferences sp = app.getSharedPreferences(CAPTURED_PREFS, Context.MODE_PRIVATE);
-            if (sp.getLong(KEY_UI_TS_APPLIED, 0L) >= uiTs) return;
-            // 新的 UI 设置：清除旧捕获值，并记录已应用时间戳（每个新时间戳只清一次）
-            sp.edit()
-                    .remove(PrefsConstants.KEY_SPEED)
-                    .putLong(KEY_UI_TS_APPLIED, uiTs)
-                    .commit();
-            logi("应用模块 UI 设置，已清除旧捕获倍速 (ts=" + uiTs + ")");
-        } catch (Throwable t) {
-            loge("应用 UI 设置失败: " + t);
         }
     }
 
@@ -903,7 +1024,14 @@ public class MainHook extends XposedModule {
                     .edit()
                     .putFloat(PrefsConstants.KEY_SPEED, speed)
                     .commit();
-            logi("捕获跟随倍速: " + speed + "x");
+            // 诊断：记录捕获发生时的调用栈，用于定位 1.0 误捕获的来源
+            StringBuilder stack = new StringBuilder();
+            StackTraceElement[] trace = Thread.currentThread().getStackTrace();
+            for (int i = 3; i < Math.min(14, trace.length); i++) {
+                stack.append(trace[i].getClassName()).append('.')
+                        .append(trace[i].getMethodName()).append(" | ");
+            }
+            logi("捕获跟随倍速: " + speed + "x @ " + stack);
             // 说明：hook 进程内 RemotePreferences 只读，因此不再直接改写模块 App 的
             // shared_prefs 文件以同步 UI；模块 UI 显示的是用户配置值。
         } catch (Throwable t) {
@@ -923,31 +1051,6 @@ public class MainHook extends XposedModule {
         return application;
     }
 
-    /**
-     * 判断当前倍速变化是否来自用户在倍速菜单里的主动选择。
-     *
-     * 关键：不能把 onTouchEvent / dispatchTouchEvent 算作手动操作。
-     * 抖音滑动切视频时这两个回调在调用栈里，若算作手动，视频切换重置的 1.0
-     * 会被 shouldCapture() 当成"用户手动设了 1 倍速"而捕获，导致后续视频全变 1 倍速。
-     * 倍速菜单的选项点击走 onClick/performClick，保留这些即可正确区分。
-     */
-    private static boolean isManual() {
-        StackTraceElement[] stack = Thread.currentThread().getStackTrace();
-        for (int i = 3; i < Math.min(25, stack.length); i++) {
-            String mn = stack[i].getMethodName().toLowerCase();
-            String cn = stack[i].getClassName().toLowerCase();
-            if (mn.equals("onclick") || mn.equals("performclick")
-                    || mn.equals("onitemclick") || mn.equals("oncheckedchanged")
-                    || mn.contains("onclick"))
-                return true;
-            // 倍速设置界面的点击回调（类名含 speed/rate/倍速）
-            if ((cn.contains("speed") || cn.contains("rate") || cn.contains("倍速"))
-                    && mn.contains("click"))
-                return true;
-        }
-        return false;
-    }
-
     // ==================== 反射与日志工具（替代 XposedHelpers） ====================
 
     private static Method findMethod(Class<?> clz, String name, Class<?>... params) {
@@ -958,6 +1061,69 @@ public class MainHook extends XposedModule {
             } catch (NoSuchMethodException ignored) {
                 c = c.getSuperclass();
             }
+        }
+        return null;
+    }
+
+    /**
+     * 读取播放器当前实际倍速（无参 getter / 字段）。
+     * 不依赖具体方法名——抖音混淆后方法名会变，但常见 getter 名和字段名覆盖多版本。
+     * 用于在强制改写前感知用户在抖音里手动改的倍速。
+     */
+    private static float readSpeedQuiet(Object obj) {
+        if (obj == null) return 0f;
+        String[] getters = {"getSpeed", "getPlaySpeed", "getPlaybackSpeed",
+                "getSpeedRatio", "getPlaybackRate", "LJJIII", "LJJIJIL"};
+        for (String g : getters) {
+            Object r = callNoArgForResultQuiet(obj, g);
+            Float v = toSaneSpeed(r);
+            if (v != null) return v;
+        }
+        String[] fields = {"LIZIZ", "speed", "mSpeed", "playbackSpeed", "speedRatio"};
+        for (String f : fields) {
+            Object r = getFieldQuiet(obj, f);
+            Float v = toSaneSpeed(r);
+            if (v != null) return v;
+        }
+        return 0f;
+    }
+
+    private static Float toSaneSpeed(Object r) {
+        if (r instanceof Number) {
+            float v = ((Number) r).floatValue();
+            if (v > 0.5f && v < 10f) return v;
+        }
+        return null;
+    }
+
+    private static Object callNoArgForResultQuiet(Object target, String name) {
+        if (target == null) return null;
+        Class<?> clz = target.getClass();
+        while (clz != null && clz != Object.class) {
+            for (Method m : clz.getDeclaredMethods()) {
+                if (!m.getName().equals(name) || m.getParameterTypes().length != 0) continue;
+                try {
+                    m.setAccessible(true);
+                    return m.invoke(target);
+                } catch (Throwable t) { /* 尝试下一个候选 */ }
+            }
+            clz = clz.getSuperclass();
+        }
+        return null;
+    }
+
+    private static Object getFieldQuiet(Object target, String name) {
+        if (target == null) return null;
+        Class<?> clz = target.getClass();
+        while (clz != null && clz != Object.class) {
+            for (Field f : clz.getDeclaredFields()) {
+                if (!f.getName().equals(name)) continue;
+                try {
+                    f.setAccessible(true);
+                    return f.get(target);
+                } catch (Throwable t) { /* 尝试下一个候选 */ }
+            }
+            clz = clz.getSuperclass();
         }
         return null;
     }

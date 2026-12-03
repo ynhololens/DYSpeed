@@ -832,22 +832,16 @@ public class MainHook extends XposedModule {
         }
         readingConfig.set(Boolean.TRUE);
         try {
-            // 1) 用户在模块 UI 主动设置过（固定倍速模式）：优先级最高。
-            //    检测到新的 UI 时间戳时清掉抖音进程残留的捕获值，防止旧值一直压住 UI 配置。
+            // 模块 UI 主动设置了新倍速时，清掉抖音里旧的捕获值，让这次 UI 设置生效一次。
+            // 之后用户在抖音里手动调速会重新捕获，并持续跟随（见下方第 1 步）。
             applyUiSpeedIfNewer();
-            try {
-                if (modulePrefs != null
-                        && modulePrefs.getBoolean(PrefsConstants.KEY_SPEED_FROM_UI, false)) {
-                    return modulePrefs.getFloat(PrefsConstants.KEY_SPEED,
-                            PrefsConstants.DEFAULT_SPEED);
-                }
-            } catch (Throwable t) { /* 静默 */ }
 
-            // 2) 抖音内手动设置的倍速（跟随模式）
+            // 1) 抖音内手动设置的倍速（跟随模式）——最高优先级，且持续沿用：
+            //    下一个视频不改就继续用这个值；用户改了就捕获新值，影响再下一个视频。
             float captured = getCapturedSpeed();
             if (captured > 0f) return captured;
 
-            // 3) 回退：模块 App 通过 RemotePreferences 写入的旧配置（无来源标记）
+            // 2) 回退：模块 UI 配置的默认值（无捕获时才用）
             try {
                 if (modulePrefs != null) {
                     return modulePrefs.getFloat(PrefsConstants.KEY_SPEED,
@@ -863,7 +857,7 @@ public class MainHook extends XposedModule {
     /**
      * 模块 UI 保存倍速时会写入毫秒时间戳。这里把它与已应用的时间戳比较，
      * 只在出现"新的 UI 设置"时清掉抖音进程里的旧捕获值，并记住该时间戳。
-     * 这样：UI 主动设置能立即生效；之后抖音内手动调倍速仍能重新捕获（跟随模式）。
+     * 这样 UI 主动设置能生效一次；之后抖音内手动调倍速会重新捕获并持续跟随。
      * 全程在 readingConfig 保护下调用，避免触发策略5的 getFloat 递归。
      */
     private void applyUiSpeedIfNewer() {
